@@ -35,6 +35,8 @@ import com.example.ui.screens.AboutScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.WelcomeScreen
 import com.example.ui.theme.ZynexTheme
+import com.squareup.moshi.Moshi
+import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import okhttp3.MediaType.Companion.toMediaType
@@ -227,13 +229,49 @@ class ZynexCoreTests {
     )
 
     assertEquals(GeminiResult.Success("Hello from Gemini!"), res)
-    val sent = service.lastInteractionRequest
+    val sent = service.lastInteractionRequest!!
     assertEquals("AIzaSyFakeUnitTestKey99999", service.lastApiKey)
-    assertEquals("gemini-3.5-flash-lite", sent?.model)
-    assertEquals(false, sent?.store)
-    assertEquals(3, sent?.input?.size)
-    assertEquals("image", sent?.input?.last()?.content?.firstOrNull()?.type)
-    assertEquals("Explain Kotlin Flow briefly", sent?.input?.last()?.content?.lastOrNull()?.text)
+    assertEquals("gemini-3.5-flash-lite", sent.model)
+    assertEquals(false, sent.store)
+    assertEquals(3, sent.input.size)
+    assertEquals("user_input", sent.input[0].type)
+    assertEquals("model_output", sent.input[1].type)
+    assertEquals("user_input", sent.input[2].type)
+    assertEquals("image", sent.input.last().content.firstOrNull()?.type)
+    assertEquals("Explain Kotlin Flow briefly", sent.input.last().content.lastOrNull()?.text)
+
+    // Verify wire JSON matches Interactions API Api-Revision: 2026-05-20 (typed steps, no legacy role)
+    val moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
+    val wireJson = moshi.adapter(InteractionCreateRequest::class.java).toJson(sent)
+    assertTrue(wireJson.contains(""""type":"user_input""""))
+    assertTrue(wireJson.contains(""""type":"model_output""""))
+    assertFalse(wireJson.contains(""""role":"""))
+    prefs.clearApiKey()
+  }
+
+  @Test
+  fun `sendChatMessage surfaces Google string-coded 400 error details and redacts API key`() = runTest {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val prefs = UserPreferencesRepository(context, FakeCryptoEngine())
+    val fakeKey = "AIzaSySecretUnitTestKey777"
+    prefs.saveApiKey(fakeKey)
+
+    val badRequestService = FakeGeminiService(
+      interactionResponse = Response.error(
+        400,
+        """{"error":{"code":"invalid_request","message":"Invalid input parameter for key $fakeKey"}}"""
+          .toResponseBody("application/json".toMediaType()),
+      ),
+    )
+    val repo = GeminiRepository(badRequestService, prefs, FakeConnectivity(true))
+    val res = repo.sendChatMessage(history = emptyList(), newUserText = "Hi")
+
+    assertTrue(res is GeminiResult.Failure && res.error is GeminiError.Unknown)
+    val details = ((res as GeminiResult.Failure).error as GeminiError.Unknown).details.orEmpty()
+    assertTrue(details.contains("invalid_request"))
+    assertTrue(details.contains("Invalid input parameter"))
+    assertFalse("API key must be redacted from error details", details.contains(fakeKey))
+    assertTrue(details.contains("[REDACTED]"))
     prefs.clearApiKey()
   }
 

@@ -19,7 +19,10 @@ fun GeminiError.toLocalizedMessage(strings: AppStrings): String = when (this) {
     else "${strings.errorModelUnavailable}\n($details)"
   }
   GeminiError.NetworkTimeout -> strings.errorNetworkTimeout
-  is GeminiError.ServerError -> "${strings.errorServer} (HTTP $code)"
+  is GeminiError.ServerError -> {
+    if (details.isNullOrBlank()) "${strings.errorServer} (HTTP $code)"
+    else "${strings.errorServer} (HTTP $code)\n($details)"
+  }
   is GeminiError.ImageGenUnavailable -> "${strings.freeImageGenUnavailableBody}\n($reason)"
   is GeminiError.Unknown -> details ?: strings.errorUnknown
 }

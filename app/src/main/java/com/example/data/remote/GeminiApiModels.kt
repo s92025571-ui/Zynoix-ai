@@ -30,7 +30,7 @@ data class InteractionCreateRequest(
 
 @JsonClass(generateAdapter = true)
 data class InteractionTurn(
-  @Json(name = "role") val role: String,
+  @Json(name = "type") val type: String,
   @Json(name = "content") val content: List<InteractionContentPart>,
 )
 
@@ -93,7 +93,6 @@ data class GeminiErrorEnvelope(
 
 @JsonClass(generateAdapter = true)
 data class GeminiApiErrorBody(
-  @Json(name = "code") val code: Int? = null,
   @Json(name = "message") val message: String? = null,
   @Json(name = "status") val status: String? = null,
 )

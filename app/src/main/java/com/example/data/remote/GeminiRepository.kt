@@ -3,13 +3,13 @@ package com.example.data.remote
 import com.example.data.local.MessageEntity
 import com.example.data.network.ConnectivityChecker
 import com.example.data.preferences.UserPreferencesRepository
-import com.squareup.moshi.Moshi
-import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import java.io.IOException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
 
 sealed class GeminiError {
   data object NoInternet : GeminiError()
@@ -44,8 +44,6 @@ class GeminiRepository(
   private val preferencesRepository: UserPreferencesRepository,
   private val connectivityChecker: ConnectivityChecker,
 ) {
-  private val moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
-  private val errorAdapter = moshi.adapter(GeminiErrorEnvelope::class.java)
 
   suspend fun verifyAndSaveApiKey(rawKey: String): GeminiResult<VerifiedKeyModels> =
     withContext(Dispatchers.IO) {
@@ -59,7 +57,7 @@ class GeminiRepository(
       try {
         val response = apiService.listModels(trimmed)
         if (!response.isSuccessful) {
-          return@withContext GeminiResult.Failure(mapHttpError(response.code(), response.errorBody()?.string()))
+          return@withContext GeminiResult.Failure(mapHttpError(response.code(), response.errorBody()?.string(), trimmed))
         }
         val models = response.body()?.models.orEmpty()
         val chatModel = selectBestFreeChatModel(models)
@@ -94,7 +92,7 @@ class GeminiRepository(
       try {
         val response = apiService.listModels(key)
         if (!response.isSuccessful) {
-          return@withContext GeminiResult.Failure(mapHttpError(response.code(), response.errorBody()?.string()))
+          return@withContext GeminiResult.Failure(mapHttpError(response.code(), response.errorBody()?.string(), key))
         }
         val models = response.body()?.models.orEmpty()
         val chatModel = selectBestFreeChatModel(models)
@@ -133,21 +131,21 @@ class GeminiRepository(
     val model = UserPreferencesRepository.normalizeChatModel(modelOverride)
     val turns = mutableListOf<InteractionTurn>()
 
-    // Build prior turns cleanly, merging consecutive same-role messages if a previous turn failed.
+    // Build prior typed steps cleanly (user_input / model_output), merging consecutive same-type steps.
     history.takeLast(16).forEach { msg ->
       if (msg.content.isNotBlank()) {
-        val role = if (msg.role == "model") "model" else "user"
+        val stepType = if (msg.role == "model") "model_output" else "user_input"
         val part = InteractionContentPart(type = "text", text = msg.content)
         val last = turns.lastOrNull()
-        if (last != null && last.role == role) {
+        if (last != null && last.type == stepType) {
           turns[turns.lastIndex] = last.copy(content = last.content + part)
         } else {
-          turns.add(InteractionTurn(role = role, content = listOf(part)))
+          turns.add(InteractionTurn(type = stepType, content = listOf(part)))
         }
       }
     }
 
-    // Current turn (text + optional inline image)
+    // Current turn (always user_input with optional inline image)
     val currentParts = mutableListOf<InteractionContentPart>()
     if (!attachedImageBase64.isNullOrBlank() && !attachedImageMime.isNullOrBlank()) {
       currentParts.add(
@@ -166,10 +164,10 @@ class GeminiRepository(
     )
 
     val lastTurn = turns.lastOrNull()
-    if (lastTurn != null && lastTurn.role == "user") {
+    if (lastTurn != null && lastTurn.type == "user_input") {
       turns[turns.lastIndex] = lastTurn.copy(content = lastTurn.content + currentParts)
     } else {
-      turns.add(InteractionTurn(role = "user", content = currentParts))
+      turns.add(InteractionTurn(type = "user_input", content = currentParts))
     }
 
     val request = InteractionCreateRequest(
@@ -182,7 +180,7 @@ class GeminiRepository(
     try {
       val response = apiService.createInteraction(apiKey = key, request = request)
       if (!response.isSuccessful) {
-        return@withContext GeminiResult.Failure(mapHttpError(response.code(), response.errorBody()?.string()))
+        return@withContext GeminiResult.Failure(mapHttpError(response.code(), response.errorBody()?.string(), key))
       }
       val body = response.body()
       if (body?.status.equals("failed", ignoreCase = true)) {
@@ -221,7 +219,7 @@ class GeminiRepository(
       model = model,
       input = listOf(
         InteractionTurn(
-          role = "user",
+          type = "user_input",
           content = listOf(
             InteractionContentPart(type = "image", mimeType = mimeType, data = imageBase64),
             InteractionContentPart(type = "text", text = question),
@@ -233,7 +231,7 @@ class GeminiRepository(
     try {
       val response = apiService.createInteraction(apiKey = key, request = request)
       if (!response.isSuccessful) {
-        return@withContext GeminiResult.Failure(mapHttpError(response.code(), response.errorBody()?.string()))
+        return@withContext GeminiResult.Failure(mapHttpError(response.code(), response.errorBody()?.string(), key))
       }
       val body = response.body()
       if (body?.status.equals("failed", ignoreCase = true)) {
@@ -269,7 +267,7 @@ class GeminiRepository(
       model = model,
       input = listOf(
         InteractionTurn(
-          role = "user",
+          type = "user_input",
           content = listOf(InteractionContentPart(type = "text", text = prompt)),
         ),
       ),
@@ -285,7 +283,7 @@ class GeminiRepository(
       val response = apiService.createInteraction(apiKey = key, request = request)
       if (!response.isSuccessful) {
         val rawBody = response.errorBody()?.string()
-        val mapped = mapHttpError(response.code(), rawBody)
+        val mapped = mapHttpError(response.code(), rawBody, key)
         val lower = rawBody.orEmpty().lowercase()
         if (response.code() in listOf(400, 403, 404, 429) &&
           (lower.contains("limit: 0") ||
@@ -296,7 +294,7 @@ class GeminiRepository(
             lower.contains("image generation"))
         ) {
           return@withContext GeminiResult.Failure(
-            GeminiError.ImageGenUnavailable(parseApiMessage(rawBody) ?: "Free image generation unavailable on this key."),
+            GeminiError.ImageGenUnavailable(parseApiMessage(rawBody, key) ?: "Free image generation unavailable on this key."),
           )
         }
         return@withContext GeminiResult.Failure(mapped)
@@ -426,17 +424,44 @@ class GeminiRepository(
     return freeImageCandidates.firstOrNull { availableNames.contains(it) }
   }
 
-  private fun parseApiMessage(errorBody: String?): String? {
+  private fun parseApiMessage(errorBody: String?, apiKey: String = ""): String? {
     if (errorBody.isNullOrBlank()) return null
-    return try {
-      errorAdapter.fromJson(errorBody)?.error?.message
+    val trimmed = errorBody.trim()
+    val extracted = try {
+      when {
+        trimmed.startsWith("{") -> extractMessageFromJsonObject(JSONObject(trimmed))
+        trimmed.startsWith("[") -> {
+          val arr = JSONArray(trimmed)
+          if (arr.length() > 0) extractMessageFromJsonObject(arr.optJSONObject(0)) else null
+        }
+        else -> null
+      }
     } catch (_: Exception) {
       null
     }
+    val raw = extracted?.takeIf { it.isNotBlank() } ?: trimmed.take(300)
+    return sanitizeErrorMessage(raw, apiKey)?.takeIf { it.isNotBlank() }
   }
 
-  private fun mapHttpError(code: Int, errorBody: String?): GeminiError {
-    val message = parseApiMessage(errorBody)
+  private fun extractMessageFromJsonObject(obj: JSONObject?): String? {
+    if (obj == null) return null
+    val errObj = obj.optJSONObject("error")
+    if (errObj != null) {
+      val msg = errObj.optString("message").trim()
+      val codeStr = errObj.optString("code").trim().takeIf { it.isNotEmpty() && it != "null" }
+      val statusStr = errObj.optString("status").trim().takeIf { it.isNotEmpty() && it != "null" }
+      val tag = codeStr ?: statusStr
+      if (msg.isNotEmpty()) {
+        return if (tag != null && !msg.contains(tag, ignoreCase = true)) "$tag: $msg" else msg
+      }
+      if (tag != null) return tag
+    }
+    return obj.optString("message").trim().takeIf { it.isNotEmpty() }
+      ?: obj.optString("detail").trim().takeIf { it.isNotEmpty() }
+  }
+
+  private fun mapHttpError(code: Int, errorBody: String?, apiKey: String = ""): GeminiError {
+    val message = parseApiMessage(errorBody, apiKey)
     val lower = message.orEmpty().lowercase()
     return when (code) {
       400 -> {
@@ -444,7 +469,7 @@ class GeminiRepository(
           lower.contains("api key") || lower.contains("api_key_invalid") -> GeminiError.InvalidApiKey(message)
           lower.contains("no longer available") || lower.contains("not found") || lower.contains("unsupported model") ->
             GeminiError.ModelUnavailable(message)
-          else -> GeminiError.Unknown(message ?: "Bad request (400)")
+          else -> GeminiError.Unknown(message ?: "Bad request (HTTP 400)")
         }
       }
       401, 403 -> {
@@ -463,6 +488,7 @@ class GeminiRepository(
 
   private fun sanitizeErrorMessage(msg: String?, key: String): String? {
     if (msg == null) return null
+    if (key.isBlank()) return msg
     return msg.replace(key, "[REDACTED]")
   }
 }
