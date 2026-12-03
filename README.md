@@ -27,6 +27,7 @@ ZYNEX AI is **Firebase-ready** and uses Firebase App Check without proxying Gemi
 - **Debug builds (`debugImplementation`)** use `DebugAppCheckProviderFactory`.
 - **Release builds (`releaseImplementation`)** use `PlayIntegrityAppCheckProviderFactory` (the debug provider is excluded from release builds).
 - Core BYOK Gemini features and local Room chat history work even if `google-services.json` is not present.
+- `app/build.gradle.kts` configures `MissingGoogleServicesStrategy.WARN` (and `gradle.properties` enables `googleServices.missing.passthrough=true`), so builds without `google-services.json` log a non-fatal warning (`File google-services.json is missing`) and still succeed for local/CI BYOK builds without inventing credentials.
 
 To connect your own Firebase project:
 1. Open the [Firebase Console](https://console.firebase.google.com/) and create/select a project.
@@ -36,6 +37,7 @@ To connect your own Firebase project:
 5. For local debug testing, copy the debug secret logged by `DebugAppCheckProviderFactory` in Logcat and register it under **App Check -> Manage debug tokens** in Firebase Console.
 
 ## Building APK / AAB Locally
+Requires **JDK 21** (required by Android SDK 36 and Robolectric `@Config(sdk = [36])` tests):
 ```bash
 # Run unit & Robolectric tests
 ./gradlew testDebugUnitTest
