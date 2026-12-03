@@ -10,8 +10,8 @@ import retrofit2.converter.moshi.MoshiConverterFactory
 import retrofit2.http.Body
 import retrofit2.http.GET
 import retrofit2.http.Header
+import retrofit2.http.Headers
 import retrofit2.http.POST
-import retrofit2.http.Path
 
 interface GeminiApiService {
   @GET("v1beta/models")
@@ -19,12 +19,15 @@ interface GeminiApiService {
     @Header("x-goog-api-key") apiKey: String,
   ): Response<GeminiModelsListResponse>
 
-  @POST("v1beta/models/{model}:generateContent")
-  suspend fun generateContent(
-    @Path("model") model: String,
+  @Headers(
+    "Content-Type: application/json",
+    "Api-Revision: 2026-05-20",
+  )
+  @POST("v1beta/interactions")
+  suspend fun createInteraction(
     @Header("x-goog-api-key") apiKey: String,
-    @Body request: GeminiGenerateRequest,
-  ): Response<GeminiGenerateResponse>
+    @Body request: InteractionCreateRequest,
+  ): Response<InteractionResponse>
 
   companion object {
     private const val BASE_URL = "https://generativelanguage.googleapis.com/"

@@ -64,7 +64,7 @@ class GeminiRepository(
         val models = response.body()?.models.orEmpty()
         val chatModel = selectBestFreeChatModel(models)
         val imageModel = selectFreeImageGenModel(models)
-        val supportsAspect = imageModel?.contains("2.5") == true
+        val supportsAspect = imageModel != null
 
         preferencesRepository.saveApiKey(trimmed)
         preferencesRepository.setDiscoveredModels(chatModel, imageModel)
@@ -99,7 +99,7 @@ class GeminiRepository(
         val models = response.body()?.models.orEmpty()
         val chatModel = selectBestFreeChatModel(models)
         val imageModel = selectFreeImageGenModel(models)
-        val supportsAspect = imageModel?.contains("2.5") == true
+        val supportsAspect = imageModel != null
         preferencesRepository.setDiscoveredModels(chatModel, imageModel)
         GeminiResult.Success(
           VerifiedKeyModels(
@@ -130,69 +130,68 @@ class GeminiRepository(
       return@withContext GeminiResult.Failure(GeminiError.NoInternet)
     }
 
-    val model = modelOverride ?: UserPreferencesRepository.DEFAULT_CHAT_MODEL
-    val contents = mutableListOf<GeminiContent>()
+    val model = UserPreferencesRepository.normalizeChatModel(modelOverride)
+    val turns = mutableListOf<InteractionTurn>()
 
-    // Include prior turns (text context)
+    // Build prior turns cleanly, merging consecutive same-role messages if a previous turn failed.
     history.takeLast(16).forEach { msg ->
       if (msg.content.isNotBlank()) {
-        contents.add(
-          GeminiContent(
-            role = if (msg.role == "model") "model" else "user",
-            parts = listOf(GeminiPart(text = msg.content)),
-          ),
-        )
+        val role = if (msg.role == "model") "model" else "user"
+        val part = InteractionContentPart(type = "text", text = msg.content)
+        val last = turns.lastOrNull()
+        if (last != null && last.role == role) {
+          turns[turns.lastIndex] = last.copy(content = last.content + part)
+        } else {
+          turns.add(InteractionTurn(role = role, content = listOf(part)))
+        }
       }
     }
 
-    // Current turn (text + optional image)
-    val currentParts = mutableListOf<GeminiPart>()
+    // Current turn (text + optional inline image)
+    val currentParts = mutableListOf<InteractionContentPart>()
     if (!attachedImageBase64.isNullOrBlank() && !attachedImageMime.isNullOrBlank()) {
       currentParts.add(
-        GeminiPart(
-          inlineData = GeminiInlineData(
-            mimeType = attachedImageMime,
-            data = attachedImageBase64,
-          ),
+        InteractionContentPart(
+          type = "image",
+          mimeType = attachedImageMime,
+          data = attachedImageBase64,
         ),
       )
     }
     currentParts.add(
-      GeminiPart(
+      InteractionContentPart(
+        type = "text",
         text = newUserText.ifBlank { "Please analyze the attached image in detail." },
       ),
     )
-    contents.add(GeminiContent(role = "user", parts = currentParts))
 
-    val request = GeminiGenerateRequest(
-      contents = contents,
-      systemInstruction = GeminiContent(
-        parts = listOf(
-          GeminiPart(
-            text = "You are ZYNEX AI, a helpful, concise, accurate AI assistant running directly on the user's Google Gemini API key.",
-          ),
-        ),
-      ),
-      generationConfig = GeminiGenerationConfig(temperature = 0.7f),
+    val lastTurn = turns.lastOrNull()
+    if (lastTurn != null && lastTurn.role == "user") {
+      turns[turns.lastIndex] = lastTurn.copy(content = lastTurn.content + currentParts)
+    } else {
+      turns.add(InteractionTurn(role = "user", content = currentParts))
+    }
+
+    val request = InteractionCreateRequest(
+      model = model,
+      input = turns,
+      systemInstruction = "You are ZYNEX AI, a helpful, concise, accurate AI assistant running directly on the user's Google Gemini API key.",
+      store = false,
     )
 
     try {
-      val response = apiService.generateContent(model = model, apiKey = key, request = request)
+      val response = apiService.createInteraction(apiKey = key, request = request)
       if (!response.isSuccessful) {
         return@withContext GeminiResult.Failure(mapHttpError(response.code(), response.errorBody()?.string()))
       }
       val body = response.body()
-      val text = body?.candidates
-        ?.firstOrNull()
-        ?.content
-        ?.parts
-        ?.mapNotNull { it.text }
-        ?.joinToString("\n")
-        ?.trim()
+      if (body?.status.equals("failed", ignoreCase = true)) {
+        return@withContext GeminiResult.Failure(GeminiError.Unknown("Gemini interaction failed."))
+      }
+      val text = extractOutputText(body)
       if (text.isNullOrBlank()) {
-        val reason = body?.promptFeedback?.blockReason ?: body?.candidates?.firstOrNull()?.finishReason
         GeminiResult.Failure(
-          GeminiError.Unknown(reason ?: "Empty response returned by Gemini."),
+          GeminiError.Unknown(body?.status?.let { "Empty response ($it)" } ?: "Empty response returned by Gemini."),
         )
       } else {
         GeminiResult.Success(text)
@@ -217,30 +216,30 @@ class GeminiRepository(
     if (!connectivityChecker.isOnline()) {
       return@withContext GeminiResult.Failure(GeminiError.NoInternet)
     }
-    val model = modelOverride ?: UserPreferencesRepository.DEFAULT_CHAT_MODEL
-    val request = GeminiGenerateRequest(
-      contents = listOf(
-        GeminiContent(
+    val model = UserPreferencesRepository.normalizeChatModel(modelOverride)
+    val request = InteractionCreateRequest(
+      model = model,
+      input = listOf(
+        InteractionTurn(
           role = "user",
-          parts = listOf(
-            GeminiPart(inlineData = GeminiInlineData(mimeType = mimeType, data = imageBase64)),
-            GeminiPart(text = question),
+          content = listOf(
+            InteractionContentPart(type = "image", mimeType = mimeType, data = imageBase64),
+            InteractionContentPart(type = "text", text = question),
           ),
         ),
       ),
+      store = false,
     )
     try {
-      val response = apiService.generateContent(model = model, apiKey = key, request = request)
+      val response = apiService.createInteraction(apiKey = key, request = request)
       if (!response.isSuccessful) {
         return@withContext GeminiResult.Failure(mapHttpError(response.code(), response.errorBody()?.string()))
       }
-      val text = response.body()?.candidates
-        ?.firstOrNull()
-        ?.content
-        ?.parts
-        ?.mapNotNull { it.text }
-        ?.joinToString("\n")
-        ?.trim()
+      val body = response.body()
+      if (body?.status.equals("failed", ignoreCase = true)) {
+        return@withContext GeminiResult.Failure(GeminiError.Unknown("Gemini interaction failed."))
+      }
+      val text = extractOutputText(body)
       if (text.isNullOrBlank()) {
         GeminiResult.Failure(GeminiError.Unknown("No analysis text returned by Gemini."))
       } else {
@@ -266,27 +265,27 @@ class GeminiRepository(
       return@withContext GeminiResult.Failure(GeminiError.NoInternet)
     }
 
-    // Only include imageConfig when the discovered free model supports it
-    val supportsAspect = model.contains("2.5") && !aspectRatio.isNullOrBlank()
-    val request = GeminiGenerateRequest(
-      contents = listOf(
-        GeminiContent(
+    val request = InteractionCreateRequest(
+      model = model,
+      input = listOf(
+        InteractionTurn(
           role = "user",
-          parts = listOf(GeminiPart(text = prompt)),
+          content = listOf(InteractionContentPart(type = "text", text = prompt)),
         ),
       ),
-      generationConfig = GeminiGenerationConfig(
-        responseModalities = listOf("TEXT", "IMAGE"),
-        imageConfig = if (supportsAspect) GeminiImageConfig(aspectRatio = aspectRatio!!) else null,
+      store = false,
+      responseFormat = InteractionResponseFormat(
+        type = "image",
+        mimeType = "image/jpeg",
+        aspectRatio = aspectRatio?.takeIf { it.isNotBlank() },
       ),
     )
 
     try {
-      val response = apiService.generateContent(model = model, apiKey = key, request = request)
+      val response = apiService.createInteraction(apiKey = key, request = request)
       if (!response.isSuccessful) {
         val rawBody = response.errorBody()?.string()
         val mapped = mapHttpError(response.code(), rawBody)
-        // If Gemini rejects image generation due to free-tier limit: 0, billing, or modality unsupported
         val lower = rawBody.orEmpty().lowercase()
         if (response.code() in listOf(400, 403, 404, 429) &&
           (lower.contains("limit: 0") ||
@@ -303,24 +302,13 @@ class GeminiRepository(
         return@withContext GeminiResult.Failure(mapped)
       }
 
-      val inlineData = response.body()?.candidates
-        ?.firstOrNull()
-        ?.content
-        ?.parts
-        ?.firstOrNull { it.inlineData != null }
-        ?.inlineData
-
-      if (inlineData == null || inlineData.data.isBlank()) {
+      val imagePayload = extractOutputImage(response.body())
+      if (imagePayload == null) {
         return@withContext GeminiResult.Failure(
           GeminiError.ImageGenUnavailable("Model did not return image bytes on this free-tier request."),
         )
       }
-      GeminiResult.Success(
-        GeneratedImagePayload(
-          mimeType = inlineData.mimeType,
-          base64Data = inlineData.data,
-        ),
-      )
+      GeminiResult.Success(imagePayload)
     } catch (e: SocketTimeoutException) {
       GeminiResult.Failure(GeminiError.NetworkTimeout)
     } catch (e: UnknownHostException) {
@@ -330,38 +318,112 @@ class GeminiRepository(
     }
   }
 
+  private fun extractOutputText(response: InteractionResponse?): String? {
+    if (response == null) return null
+
+    // Api-Revision: 2026-05-20 observable steps timeline
+    val stepTexts = response.steps.orEmpty()
+      .filter { step ->
+        val type = step.type?.lowercase()
+        val role = step.role?.lowercase()
+        type == "model_output" || (type == null && role == "model")
+      }
+      .flatMap { step ->
+        val contentTexts = step.content.orEmpty()
+          .filter { it.type == "text" }
+          .mapNotNull { it.text?.takeIf(String::isNotBlank) }
+        if (contentTexts.isNotEmpty()) {
+          contentTexts
+        } else {
+          listOfNotNull(step.text?.takeIf(String::isNotBlank))
+        }
+      }
+    if (stepTexts.isNotEmpty()) {
+      return stepTexts.joinToString("\n").trim()
+    }
+
+    // Fallback for legacy outputs array
+    val outputs = response.outputs ?: return null
+    val textParts = outputs
+      .filter { it.type == "text" || (it.type == null && !it.text.isNullOrBlank()) }
+      .mapNotNull { it.text?.takeIf(String::isNotBlank) }
+    if (textParts.isNotEmpty()) {
+      return textParts.joinToString("\n").trim()
+    }
+    return outputs.mapNotNull { it.text?.takeIf(String::isNotBlank) }.joinToString("\n").trim().ifBlank { null }
+  }
+
+  private fun extractOutputImage(response: InteractionResponse?): GeneratedImagePayload? {
+    if (response == null) return null
+
+    // Check Api-Revision: 2026-05-20 steps timeline first
+    for (step in response.steps.orEmpty()) {
+      val type = step.type?.lowercase()
+      if (type == "user_input" || type == "thought") continue
+      val contentImage = step.content.orEmpty().firstOrNull { !it.data.isNullOrBlank() }
+      if (contentImage?.data != null) {
+        return GeneratedImagePayload(
+          mimeType = contentImage.mimeType ?: "image/png",
+          base64Data = contentImage.data,
+        )
+      }
+      if (!step.data.isNullOrBlank()) {
+        return GeneratedImagePayload(
+          mimeType = step.mimeType ?: "image/png",
+          base64Data = step.data,
+        )
+      }
+    }
+
+    // Fallback to outputs array
+    val imageOutput = response.outputs.orEmpty().firstOrNull { !it.data.isNullOrBlank() }
+    if (imageOutput?.data != null) {
+      return GeneratedImagePayload(
+        mimeType = imageOutput.mimeType ?: "image/png",
+        base64Data = imageOutput.data,
+      )
+    }
+    return null
+  }
+
   private fun selectBestFreeChatModel(models: List<GeminiModelInfo>): String {
-    val chatCapable = models
-      .filter { it.supportedGenerationMethods.contains("generateContent") }
+    val availableNames = models
+      .filter {
+        it.supportedGenerationMethods.isEmpty() ||
+          it.supportedGenerationMethods.contains("generateContent") ||
+          it.supportedGenerationMethods.contains("createInteraction")
+      }
       .map { it.name.removePrefix("models/") }
 
     val preferredOrder = listOf(
-      "gemini-2.5-flash",
-      "gemini-2.5-flash-lite",
-      "gemini-2.0-flash",
-      "gemini-2.0-flash-lite",
-      "gemini-1.5-flash",
+      UserPreferencesRepository.DEFAULT_CHAT_MODEL,
+      "gemini-3.5-flash",
+      "gemini-3-flash-preview",
+      "gemini-3.0-flash",
     )
     for (candidate in preferredOrder) {
-      if (chatCapable.contains(candidate)) return candidate
+      if (availableNames.contains(candidate)) return candidate
     }
-    return chatCapable.firstOrNull {
-      it.startsWith("gemini-") && it.contains("flash") && !it.contains("image") && !it.contains("tts")
+    return availableNames.firstOrNull {
+      it.startsWith("gemini-3") && it.contains("flash") && !it.contains("image") && !it.contains("tts")
     } ?: UserPreferencesRepository.DEFAULT_CHAT_MODEL
   }
 
   private fun selectFreeImageGenModel(models: List<GeminiModelInfo>): String? {
-    val generateCapable = models
-      .filter { it.supportedGenerationMethods.contains("generateContent") }
+    val availableNames = models
+      .filter {
+        it.supportedGenerationMethods.isEmpty() ||
+          it.supportedGenerationMethods.contains("generateContent") ||
+          it.supportedGenerationMethods.contains("createInteraction")
+      }
       .map { it.name.removePrefix("models/") }
 
-    // Only match genuine Gemini generateContent image-output models (never paid Imagen models)
     val freeImageCandidates = listOf(
-      "gemini-2.5-flash-image",
-      "gemini-2.0-flash-preview-image-generation",
-      "gemini-2.0-flash-exp-image-generation",
+      "gemini-3.1-flash-image",
+      "gemini-nano-banana-2.1",
+      "gemini-3-pro-image",
     )
-    return freeImageCandidates.firstOrNull { generateCapable.contains(it) }
+    return freeImageCandidates.firstOrNull { availableNames.contains(it) }
   }
 
   private fun parseApiMessage(errorBody: String?): String? {
@@ -378,10 +440,11 @@ class GeminiRepository(
     val lower = message.orEmpty().lowercase()
     return when (code) {
       400 -> {
-        if (lower.contains("api key") || lower.contains("api_key_invalid")) {
-          GeminiError.InvalidApiKey(message)
-        } else {
-          GeminiError.Unknown(message ?: "Bad request (400)")
+        when {
+          lower.contains("api key") || lower.contains("api_key_invalid") -> GeminiError.InvalidApiKey(message)
+          lower.contains("no longer available") || lower.contains("not found") || lower.contains("unsupported model") ->
+            GeminiError.ModelUnavailable(message)
+          else -> GeminiError.Unknown(message ?: "Bad request (400)")
         }
       }
       401, 403 -> {

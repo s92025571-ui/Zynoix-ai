@@ -10,20 +10,21 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.ChatHistoryRepository
+import com.example.data.local.MessageEntity
 import com.example.data.local.ZynexDatabase
 import com.example.data.network.ConnectivityChecker
 import com.example.data.preferences.UserPreferencesRepository
 import com.example.data.remote.GeminiApiService
-import com.example.data.remote.GeminiCandidate
-import com.example.data.remote.GeminiContent
 import com.example.data.remote.GeminiError
-import com.example.data.remote.GeminiGenerateRequest
-import com.example.data.remote.GeminiGenerateResponse
 import com.example.data.remote.GeminiModelInfo
 import com.example.data.remote.GeminiModelsListResponse
-import com.example.data.remote.GeminiPart
 import com.example.data.remote.GeminiRepository
 import com.example.data.remote.GeminiResult
+import com.example.data.remote.InteractionContentPart
+import com.example.data.remote.InteractionCreateRequest
+import com.example.data.remote.InteractionOutput
+import com.example.data.remote.InteractionResponse
+import com.example.data.remote.InteractionStep
 import com.example.data.security.AndroidKeystoreCryptoEngine
 import com.example.data.security.KeystoreCryptoEngine
 import com.example.localization.AppLanguage
@@ -71,31 +72,50 @@ class ZynexCoreTests {
       GeminiModelsListResponse(
         models = listOf(
           GeminiModelInfo(
-            name = "models/gemini-2.5-flash",
-            supportedGenerationMethods = listOf("generateContent"),
+            name = "models/gemini-3.5-flash-lite",
+            supportedGenerationMethods = listOf("generateContent", "createInteraction"),
           ),
         ),
       ),
     ),
-    var generateResponse: Response<GeminiGenerateResponse> = Response.success(
-      GeminiGenerateResponse(
-        candidates = listOf(
-          GeminiCandidate(
-            content = GeminiContent(
-              role = "model",
-              parts = listOf(GeminiPart(text = "Hello from Gemini!")),
-            ),
+    var interactionResponse: Response<InteractionResponse> = Response.success(
+      InteractionResponse(
+        id = "int_test_123",
+        status = "completed",
+        model = UserPreferencesRepository.DEFAULT_CHAT_MODEL,
+        steps = listOf(
+          InteractionStep(
+            type = "user_input",
+            role = "user",
+            content = listOf(InteractionContentPart(type = "text", text = "Ignore echoed prompt")),
+          ),
+          InteractionStep(
+            type = "thought",
+            role = "model",
+            content = listOf(InteractionContentPart(type = "text", text = "Internal reasoning")),
+          ),
+          InteractionStep(
+            type = "model_output",
+            role = "model",
+            content = listOf(InteractionContentPart(type = "text", text = "Hello from Gemini!")),
           ),
         ),
       ),
     ),
   ) : GeminiApiService {
+    var lastInteractionRequest: InteractionCreateRequest? = null
+    var lastApiKey: String? = null
+
     override suspend fun listModels(apiKey: String): Response<GeminiModelsListResponse> = modelsResponse
-    override suspend fun generateContent(
-      model: String,
+
+    override suspend fun createInteraction(
       apiKey: String,
-      request: GeminiGenerateRequest,
-    ): Response<GeminiGenerateResponse> = generateResponse
+      request: InteractionCreateRequest,
+    ): Response<InteractionResponse> {
+      lastApiKey = apiKey
+      lastInteractionRequest = request
+      return interactionResponse
+    }
   }
 
   @Test
@@ -161,7 +181,7 @@ class ZynexCoreTests {
     val res = repo.verifyAndSaveApiKey("AIzaSyFakeUnitTestKey12345")
     assertTrue(res is GeminiResult.Success)
     val verified = (res as GeminiResult.Success).data
-    assertEquals("gemini-2.5-flash", verified.chatModel)
+    assertEquals(UserPreferencesRepository.DEFAULT_CHAT_MODEL, verified.chatModel)
     assertNull(verified.imageGenModel)
     assertEquals("AIzaSyFakeUnitTestKey12345", prefs.getDecryptedApiKey())
     prefs.clearApiKey()
@@ -184,6 +204,78 @@ class ZynexCoreTests {
     val invalidRepo = GeminiRepository(invalidService, prefs, FakeConnectivity(true))
     val invalidRes = invalidRepo.verifyAndSaveApiKey("bad_key")
     assertTrue(invalidRes is GeminiResult.Failure && invalidRes.error is GeminiError.InvalidApiKey)
+  }
+
+  @Test
+  fun `sendChatMessage uses Interactions API, normalizes legacy model, and extracts model_output`() = runTest {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val prefs = UserPreferencesRepository(context, FakeCryptoEngine())
+    prefs.saveApiKey("AIzaSyFakeUnitTestKey99999")
+    val service = FakeGeminiService()
+    val repo = GeminiRepository(service, prefs, FakeConnectivity(true))
+
+    val history = listOf(
+      MessageEntity(conversationId = 1L, role = "user", content = "Earlier question"),
+      MessageEntity(conversationId = 1L, role = "model", content = "Earlier reply"),
+    )
+    val res = repo.sendChatMessage(
+      history = history,
+      newUserText = "Explain Kotlin Flow briefly",
+      attachedImageBase64 = "ZmFrZUJhc2U2NA==",
+      attachedImageMime = "image/jpeg",
+      modelOverride = "gemini-2.5-flash",
+    )
+
+    assertEquals(GeminiResult.Success("Hello from Gemini!"), res)
+    val sent = service.lastInteractionRequest
+    assertEquals("AIzaSyFakeUnitTestKey99999", service.lastApiKey)
+    assertEquals("gemini-3.5-flash-lite", sent?.model)
+    assertEquals(false, sent?.store)
+    assertEquals(3, sent?.input?.size)
+    assertEquals("image", sent?.input?.last()?.content?.firstOrNull()?.type)
+    assertEquals("Explain Kotlin Flow briefly", sent?.input?.last()?.content?.lastOrNull()?.text)
+    prefs.clearApiKey()
+  }
+
+  @Test
+  fun `analyzeImage handles outputs fallback, failed status, and unavailable model errors`() = runTest {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val prefs = UserPreferencesRepository(context, FakeCryptoEngine())
+    prefs.saveApiKey("AIzaSyFakeUnitTestKey99999")
+
+    val outputsService = FakeGeminiService(
+      interactionResponse = Response.success(
+        InteractionResponse(
+          id = "int_legacy_out",
+          status = "completed",
+          outputs = listOf(InteractionOutput(role = "model", type = "text", text = "Image contains a sunset.")),
+        ),
+      ),
+    )
+    val outputsRepo = GeminiRepository(outputsService, prefs, FakeConnectivity(true))
+    val okRes = outputsRepo.analyzeImage("ZmFrZQ==", "image/png", "What is in this photo?")
+    assertEquals(GeminiResult.Success("Image contains a sunset."), okRes)
+
+    val failedService = FakeGeminiService(
+      interactionResponse = Response.success(
+        InteractionResponse(id = "int_fail", status = "failed", steps = emptyList()),
+      ),
+    )
+    val failedRepo = GeminiRepository(failedService, prefs, FakeConnectivity(true))
+    val failedRes = failedRepo.analyzeImage("ZmFrZQ==", "image/png", "Describe")
+    assertTrue(failedRes is GeminiResult.Failure && failedRes.error is GeminiError.Unknown)
+
+    val modelErrorService = FakeGeminiService(
+      interactionResponse = Response.error(
+        400,
+        """{"error":{"code":400,"message":"The model models/gemini-2.5-flash is no longer available to new users."}}"""
+          .toResponseBody("application/json".toMediaType()),
+      ),
+    )
+    val modelErrorRepo = GeminiRepository(modelErrorService, prefs, FakeConnectivity(true))
+    val modelErrorRes = modelErrorRepo.analyzeImage("ZmFrZQ==", "image/png", "Describe")
+    assertTrue(modelErrorRes is GeminiResult.Failure && modelErrorRes.error is GeminiError.ModelUnavailable)
+    prefs.clearApiKey()
   }
 
   @Test
@@ -216,7 +308,7 @@ class ZynexCoreTests {
         ZynexTheme {
           HomeScreen(
             hasApiKey = true,
-            activeModel = "gemini-2.5-flash",
+            activeModel = UserPreferencesRepository.DEFAULT_CHAT_MODEL,
             onOpenDrawer = {},
             onOpenChat = {},
             onOpenImageGenerator = {},

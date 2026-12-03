@@ -43,7 +43,7 @@ class UserPreferencesRepository(
   }
 
   val preferredChatModel: Flow<String> = context.zynexDataStore.data.map { prefs ->
-    prefs[Keys.PREFERRED_CHAT_MODEL] ?: DEFAULT_CHAT_MODEL
+    normalizeChatModel(prefs[Keys.PREFERRED_CHAT_MODEL])
   }
 
   val imageGenModel: Flow<String?> = context.zynexDataStore.data.map { prefs ->
@@ -66,6 +66,7 @@ class UserPreferencesRepository(
     context.zynexDataStore.edit { prefs ->
       prefs.remove(Keys.ENCRYPTED_API_KEY)
       prefs.remove(Keys.IMAGE_GEN_MODEL)
+      prefs.remove(Keys.PREFERRED_CHAT_MODEL)
     }
   }
 
@@ -76,8 +77,9 @@ class UserPreferencesRepository(
   }
 
   suspend fun setDiscoveredModels(chatModel: String, imageGenModel: String?) {
+    val safeModel = normalizeChatModel(chatModel)
     context.zynexDataStore.edit { prefs ->
-      prefs[Keys.PREFERRED_CHAT_MODEL] = chatModel
+      prefs[Keys.PREFERRED_CHAT_MODEL] = safeModel
       if (imageGenModel.isNullOrBlank()) {
         prefs.remove(Keys.IMAGE_GEN_MODEL)
       } else {
@@ -87,6 +89,25 @@ class UserPreferencesRepository(
   }
 
   companion object {
-    const val DEFAULT_CHAT_MODEL = "gemini-2.5-flash"
+    const val DEFAULT_CHAT_MODEL = "gemini-3.5-flash-lite"
+
+    private val OBSOLETE_CHAT_MODELS = setOf(
+      "gemini-2.5-flash",
+      "gemini-2.5-flash-lite",
+      "gemini-2.5-pro",
+      "gemini-2.0-flash",
+      "gemini-2.0-flash-lite",
+      "gemini-1.5-flash",
+      "gemini-1.5-pro",
+      "gemini-pro",
+    )
+
+    fun normalizeChatModel(model: String?): String {
+      val cleaned = model?.trim()?.removePrefix("models/")
+      if (cleaned.isNullOrBlank() || cleaned in OBSOLETE_CHAT_MODELS) {
+        return DEFAULT_CHAT_MODEL
+      }
+      return cleaned
+    }
   }
 }

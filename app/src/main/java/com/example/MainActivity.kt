@@ -23,6 +23,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.example.data.preferences.UserPreferencesRepository
 import com.example.localization.AppLanguage
 import com.example.localization.LocalAppLanguage
 import com.example.localization.LocalAppStrings
@@ -73,7 +74,7 @@ fun ZynexAppRoot(container: AppContainer) {
     .map<Boolean, Boolean?> { it }
     .collectAsStateWithLifecycle(initialValue = null)
   val activeModel by container.preferencesRepository.preferredChatModel
-    .collectAsStateWithLifecycle(initialValue = "gemini-2.5-flash")
+    .collectAsStateWithLifecycle(initialValue = UserPreferencesRepository.DEFAULT_CHAT_MODEL)
 
   val strings = selectedLanguage.strings()
   val layoutDirection = if (selectedLanguage.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr

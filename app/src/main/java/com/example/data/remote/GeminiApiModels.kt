@@ -16,59 +16,74 @@ data class GeminiModelInfo(
   @Json(name = "supportedGenerationMethods") val supportedGenerationMethods: List<String> = emptyList(),
 )
 
+// Google Gemini Interactions API (/v1beta/interactions) DTOs
+
 @JsonClass(generateAdapter = true)
-data class GeminiGenerateRequest(
-  @Json(name = "contents") val contents: List<GeminiContent>,
-  @Json(name = "systemInstruction") val systemInstruction: GeminiContent? = null,
-  @Json(name = "generationConfig") val generationConfig: GeminiGenerationConfig? = null,
+data class InteractionCreateRequest(
+  @Json(name = "model") val model: String,
+  @Json(name = "input") val input: List<InteractionTurn>,
+  @Json(name = "system_instruction") val systemInstruction: String? = null,
+  @Json(name = "store") val store: Boolean = false,
+  @Json(name = "generation_config") val generationConfig: InteractionGenerationConfig? = null,
+  @Json(name = "response_format") val responseFormat: InteractionResponseFormat? = null,
 )
 
 @JsonClass(generateAdapter = true)
-data class GeminiContent(
-  @Json(name = "role") val role: String? = null,
-  @Json(name = "parts") val parts: List<GeminiPart>,
+data class InteractionTurn(
+  @Json(name = "role") val role: String,
+  @Json(name = "content") val content: List<InteractionContentPart>,
 )
 
 @JsonClass(generateAdapter = true)
-data class GeminiPart(
+data class InteractionContentPart(
+  @Json(name = "type") val type: String,
   @Json(name = "text") val text: String? = null,
-  @Json(name = "inlineData") val inlineData: GeminiInlineData? = null,
+  @Json(name = "mime_type") val mimeType: String? = null,
+  @Json(name = "data") val data: String? = null,
 )
 
 @JsonClass(generateAdapter = true)
-data class GeminiInlineData(
-  @Json(name = "mimeType") val mimeType: String,
-  @Json(name = "data") val data: String,
-)
-
-@JsonClass(generateAdapter = true)
-data class GeminiGenerationConfig(
+data class InteractionGenerationConfig(
   @Json(name = "temperature") val temperature: Float? = null,
-  @Json(name = "maxOutputTokens") val maxOutputTokens: Int? = null,
-  @Json(name = "responseModalities") val responseModalities: List<String>? = null,
-  @Json(name = "imageConfig") val imageConfig: GeminiImageConfig? = null,
+  @Json(name = "max_output_tokens") val maxOutputTokens: Int? = null,
+  @Json(name = "thinking_level") val thinkingLevel: String? = null,
 )
 
 @JsonClass(generateAdapter = true)
-data class GeminiImageConfig(
-  @Json(name = "aspectRatio") val aspectRatio: String,
+data class InteractionResponseFormat(
+  @Json(name = "type") val type: String,
+  @Json(name = "mime_type") val mimeType: String? = null,
+  @Json(name = "aspect_ratio") val aspectRatio: String? = null,
 )
 
 @JsonClass(generateAdapter = true)
-data class GeminiGenerateResponse(
-  @Json(name = "candidates") val candidates: List<GeminiCandidate>? = null,
-  @Json(name = "promptFeedback") val promptFeedback: GeminiPromptFeedback? = null,
+data class InteractionResponse(
+  @Json(name = "id") val id: String? = null,
+  @Json(name = "status") val status: String? = null,
+  @Json(name = "model") val model: String? = null,
+  @Json(name = "steps") val steps: List<InteractionStep>? = null,
+  @Json(name = "outputs") val outputs: List<InteractionOutput>? = null,
 )
 
 @JsonClass(generateAdapter = true)
-data class GeminiCandidate(
-  @Json(name = "content") val content: GeminiContent? = null,
-  @Json(name = "finishReason") val finishReason: String? = null,
+data class InteractionStep(
+  @Json(name = "type") val type: String? = null,
+  @Json(name = "role") val role: String? = null,
+  @Json(name = "status") val status: String? = null,
+  @Json(name = "content") val content: List<InteractionContentPart>? = null,
+  @Json(name = "text") val text: String? = null,
+  @Json(name = "mime_type") val mimeType: String? = null,
+  @Json(name = "data") val data: String? = null,
 )
 
 @JsonClass(generateAdapter = true)
-data class GeminiPromptFeedback(
-  @Json(name = "blockReason") val blockReason: String? = null,
+data class InteractionOutput(
+  @Json(name = "index") val index: Int? = null,
+  @Json(name = "role") val role: String? = null,
+  @Json(name = "type") val type: String? = null,
+  @Json(name = "text") val text: String? = null,
+  @Json(name = "mime_type") val mimeType: String? = null,
+  @Json(name = "data") val data: String? = null,
 )
 
 @JsonClass(generateAdapter = true)

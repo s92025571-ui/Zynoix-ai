@@ -90,7 +90,7 @@ class ImageStudioViewModel(
           it.copy(
             isOffline = true,
             availability = if (cachedModel != null) {
-              ImageGenAvailability.Available(cachedModel, cachedModel.contains("2.5"))
+              ImageGenAvailability.Available(cachedModel, supportsAspectRatio = true)
             } else {
               ImageGenAvailability.Unavailable(null)
             },
