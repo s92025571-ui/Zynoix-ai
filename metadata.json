@@ -1,0 +1,6 @@
+{
+  "name": "ZYNEX AI",
+  "description": "Free-only BYOK Google Gemini AI assistant with Cyber Blue UI, AI Chat, Multimodal Image Analysis, Image Studio, Voice I/O, and multilingual support (English, Urdu, Roman Urdu).",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
